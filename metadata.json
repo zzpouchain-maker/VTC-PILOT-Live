@@ -1,0 +1,6 @@
+{
+  "name": "VTC-PILOT Live",
+  "description": "Analysez. Optimisez. Gagnez plus. Assistant de rentabilité VTC en temps réel connecté à Supabase.",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
