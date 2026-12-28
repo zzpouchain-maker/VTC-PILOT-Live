@@ -73,6 +73,13 @@ function normalizePlatform(raw: string | null): string {
   return raw.slice(0, 32);
 }
 
+function estimateRideMinutesFromKm(km: number): number {
+  if (km <= 4) return Math.max(4, Math.round((km / 20) * 60));
+  if (km <= 12) return Math.max(10, Math.round((km / 26) * 60));
+  if (km <= 25) return Math.max(22, Math.round((km / 42) * 60));
+  return Math.max(32, Math.round((km / 62) * 60));
+}
+
 function normalizeRideOffer(parsed: Record<string, unknown>): RideOfferOcrResult {
   const prixAnnonce = toPositiveNumber(parsed.prixAnnonce);
   const distanceApprocheKm = toNonNegativeNumber(parsed.distanceApprocheKm);
@@ -87,16 +94,34 @@ function normalizeRideOffer(parsed: Record<string, unknown>): RideOfferOcrResult
     distanceCourseKm = round2(Math.max(0, distanceTotaleKm - (distanceApprocheKm ?? 0)));
   }
 
-  const tempsApprocheMin = toNonNegativeNumber(parsed.tempsApprocheMin);
+  let tempsApprocheMin = toNonNegativeNumber(parsed.tempsApprocheMin);
   let tempsCourseMin = toPositiveNumber(parsed.tempsCourseMin);
   let tempsTotalMin = toPositiveNumber(parsed.tempsTotalMin);
 
-  if (tempsTotalMin === null && (tempsApprocheMin !== null || tempsCourseMin !== null)) {
-    const sum = (tempsApprocheMin ?? 0) + (tempsCourseMin ?? 0);
-    if (sum > 0) tempsTotalMin = round1(sum);
+  if (tempsApprocheMin === null && distanceApprocheKm !== null && distanceApprocheKm > 0) {
+    tempsApprocheMin = Math.max(2, Math.round((distanceApprocheKm / 22) * 60));
   }
-  if (tempsCourseMin === null && tempsTotalMin !== null) {
-    tempsCourseMin = round1(Math.max(0, tempsTotalMin - (tempsApprocheMin ?? 0)));
+
+  // Uber France cards often print only approach min (e.g. "à 5 min (1.2 km)") and "Course de 59.7 km" with no ride min.
+  const totalLooksLikeApproachOnly =
+    tempsTotalMin === null ||
+    (tempsApprocheMin !== null && tempsTotalMin <= tempsApprocheMin + 1);
+
+  if (distanceCourseKm !== null && distanceCourseKm > 1 && tempsCourseMin === null && totalLooksLikeApproachOnly) {
+    tempsCourseMin = estimateRideMinutesFromKm(distanceCourseKm);
+    tempsTotalMin = round1((tempsApprocheMin ?? 0) + tempsCourseMin);
+  } else {
+    if (tempsTotalMin === null && (tempsApprocheMin !== null || tempsCourseMin !== null)) {
+      const sum = (tempsApprocheMin ?? 0) + (tempsCourseMin ?? 0);
+      if (sum > 0) tempsTotalMin = round1(sum);
+    }
+    if (tempsCourseMin === null && tempsTotalMin !== null) {
+      tempsCourseMin = round1(Math.max(0, tempsTotalMin - (tempsApprocheMin ?? 0)));
+    }
+    if (distanceCourseKm !== null && distanceCourseKm > 1 && (tempsCourseMin === null || tempsCourseMin <= 0)) {
+      tempsCourseMin = estimateRideMinutesFromKm(distanceCourseKm);
+      tempsTotalMin = round1((tempsApprocheMin ?? 0) + tempsCourseMin);
+    }
   }
 
   const euroKmPrevisionnel =
@@ -137,6 +162,20 @@ function normalizeRideOffer(parsed: Record<string, unknown>): RideOfferOcrResult
     villeArrivee: toNonEmptyString(parsed.villeArrivee)?.slice(0, 80) ?? null,
     cpArrivee: toNonEmptyString(parsed.cpArrivee)?.slice(0, 16) ?? null,
   };
+}
+
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAiKey = '';
+
+function getAiClient(apiKey: string): GoogleGenAI {
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    cachedAiKey = apiKey;
+  }
+  return cachedAiClient;
 }
 
 export async function scanRideOfferWithGemini(payload: {
@@ -194,17 +233,17 @@ export async function scanRideOfferWithGemini(payload: {
     };
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  const ai = getAiClient(apiKey);
 
   try {
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       store: false,
+      generation_config: {
+        thinking_level: 'minimal',
+      },
       system_instruction:
-        "Tu es un assistant OCR spécialisé dans les captures d'écran de courses VTC (Uber Driver, Bolt Driver, Heetch, Freenow, Allocab, Marcel), en français ou en anglais. Extrais fidèlement les chiffres affichés sur la carte d'offre de course : montant du gain/prix, temps et distance d'approche (vers le client), temps et distance de la course, adresses de départ et d'arrivée. Si les distances sont affichées en miles (mi), convertis-les en kilomètres (1 mi = 1.609 km). Si l'approche est affichée en mètres (ex: 600 m), convertis-la en km (0.6). Ne devine aucune donnée absente.",
+        "OCR VTC ultra-rapide (Uber Driver, Bolt, Heetch, Freenow, Allocab, Marcel, FR/EN). Extrais uniquement les valeurs visibles sur la carte de course : prix, approche (km et min), course (km et min), départ, arrivée. Convertis miles en km (1 mi = 1.609 km) et m en km (600 m = 0.6). Ne devine aucune valeur absente.",
       input: [
         {
           type: 'image',
@@ -213,7 +252,7 @@ export async function scanRideOfferWithGemini(payload: {
         },
         {
           type: 'text',
-          text: "Analyse cette capture d'écran. Indique isRideOffer=true s'il s'agit d'une proposition de course VTC (avec un tarif/gain, une durée ou une distance), puis extrais plateforme, prixAnnonce, distanceApprocheKm, distanceCourseKm, distanceTotaleKm, tempsApprocheMin, tempsCourseMin, tempsTotalMin, adresseDepart, adresseArrivee, villeArrivee, cpArrivee.",
+          text: 'Extrais les données JSON de cette offre VTC.',
         },
       ],
       response_format: {

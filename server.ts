@@ -33,16 +33,14 @@ async function startServer() {
   app.use(express.json({ limit: '12mb' }));
 
   app.post('/api/analyse-course', async (req: Request, res: Response) => {
-    const auth = await verifySupabaseBearerToken(req.headers.authorization);
+    const [auth, quotaCheck] = await Promise.all([
+      verifySupabaseBearerToken(req.headers.authorization),
+      checkAndConsumeServerOcrQuota(req.headers.authorization, 'ocr_bulle'),
+    ]);
     if (!auth.ok) {
       res.status(auth.status).json({ error: auth.error });
       return;
     }
-
-    const quotaCheck = await checkAndConsumeServerOcrQuota(
-      req.headers.authorization,
-      'ocr_bulle'
-    );
     if (!quotaCheck.ok) {
       res.status(quotaCheck.status).json({
         error: quotaCheck.error,

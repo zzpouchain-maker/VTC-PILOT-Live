@@ -10,6 +10,7 @@ import React, {
 import {
   computeRideAverageNote,
   evaluateTrafficRisk,
+  getApproachTier,
   getHourlyTier,
   getKmTier,
 } from '../lib/thresholds';
@@ -916,6 +917,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const kmTier = getKmTier(euroKm, settings);
       const hourlyTier = getHourlyTier(euroHeure, settings);
+      const approachTier = getApproachTier(approachPct);
       const noteInfo = computeRideAverageNote({
         approachPct,
         hourlyRate: euroHeure,
@@ -938,17 +940,30 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
               ? 'vert'
               : 'jaune';
 
+      const destText =
+        [offer.ville_arrivee, offer.cp_arrivee].filter(Boolean).join(' ') ||
+        offer.adresse_arrivee ||
+        offer.adresse_depart ||
+        '';
+
       return {
         id: offer.id,
         platform: offer.plateforme || 'VTC',
         price: Math.round(prix * 100) / 100,
         distKm: Math.round(distTotal * 10) / 10,
         timeMin: Math.round(tempsTotal),
+        approachKm: Math.round(Number(offer.distance_approche_km || 0) * 10) / 10,
+        courseKm: Math.round(Number(offer.distance_course_km || 0) * 10) / 10,
+        approachMin: Math.round(Number(offer.temps_approche_min || 0)),
+        courseMin: Math.round(Number(offer.temps_course_min || 0)),
         euroKm: Math.round(euroKm * 100) / 100,
         euroHour: Math.round(euroHeure),
         approachPct: Math.round(approachPct),
         note: noteInfo.note,
         tier: globalTier,
+        kmTier,
+        hourlyTier,
+        approachTier,
         trafficLabel:
           traffic.level === 'bouchons_forts'
             ? 'Bouchons forts'
@@ -957,7 +972,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
               : traffic.hasComparison
                 ? 'Trafic fluide'
                 : '',
-        destination: offer.adresse_arrivee || '',
+        destination: destText,
       };
     },
     [settings]
