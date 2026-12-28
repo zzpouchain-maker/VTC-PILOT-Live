@@ -91,8 +91,10 @@ export function usePWAInstall() {
 
     const rerender = () => forceUpdate((n) => n + 1);
     subscribers.add(rerender);
+    window.addEventListener('vtc-native-bridge-ready', rerender);
     return () => {
       subscribers.delete(rerender);
+      window.removeEventListener('vtc-native-bridge-ready', rerender);
     };
   }, []);
 

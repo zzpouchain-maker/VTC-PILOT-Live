@@ -268,6 +268,10 @@ declare global {
       requestPermission?: (permission: 'camera' | 'location' | 'overlay') => Promise<boolean>;
       openOverlayPermissionSettings?: () => Promise<boolean> | boolean;
       openAppSettings?: () => Promise<boolean> | boolean;
+      startFloatingBubble?: () => Promise<boolean>;
+      stopFloatingBubble?: () => Promise<boolean> | boolean;
+      updateFloatingBubbleOffer?: (payloadJson: string) => void;
+      clearFloatingBubbleOffer?: () => void;
     };
   }
 }

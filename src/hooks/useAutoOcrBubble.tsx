@@ -7,6 +7,12 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import {
+  computeRideAverageNote,
+  evaluateTrafficRisk,
+  getHourlyTier,
+  getKmTier,
+} from '../lib/thresholds';
 import { invokeAnalyseCourse, supabase } from '../lib/supabase';
 import { CourseAnalyse } from '../types/vtc';
 import { useAuth } from './useAuth';
@@ -178,10 +184,26 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
   const analyzingRef = useRef<boolean>(false);
   const quickFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [nativeBubbleAvailable, setNativeBubbleAvailable] = useState<boolean>(() =>
+    typeof window !== 'undefined' && Boolean(window.VtcPilotNative?.startFloatingBubble)
+  );
+
+  useEffect(() => {
+    const syncNative = () => {
+      if (typeof window !== 'undefined' && window.VtcPilotNative?.startFloatingBubble) {
+        setNativeBubbleAvailable(true);
+      }
+    };
+    syncNative();
+    window.addEventListener('vtc-native-bridge-ready', syncNative);
+    return () => window.removeEventListener('vtc-native-bridge-ready', syncNative);
+  }, []);
+
   const isScreenScanSupported =
-    typeof navigator !== 'undefined' &&
-    typeof navigator.mediaDevices !== 'undefined' &&
-    typeof navigator.mediaDevices.getDisplayMedia === 'function';
+    nativeBubbleAvailable ||
+    (typeof navigator !== 'undefined' &&
+      typeof navigator.mediaDevices !== 'undefined' &&
+      typeof navigator.mediaDevices.getDisplayMedia === 'function');
 
   const upsertPendingOffer = useCallback((row: CourseAnalyse, forceOpen = true) => {
     setPendingOffers((prev) => {
@@ -531,6 +553,13 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
       videoRef.current.srcObject = null;
       videoRef.current = null;
     }
+    if (typeof window !== 'undefined' && window.VtcPilotNative?.stopFloatingBubble) {
+      try {
+        void window.VtcPilotNative.stopFloatingBubble();
+      } catch {
+        // Ignore native bridge cleanup error
+      }
+    }
     prevHashRef.current = null;
     setIsScreenScanning(false);
     setScanStatusText(null);
@@ -559,6 +588,27 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
       openPaywall('ocr_bulle');
       return;
     }
+
+    if (typeof window !== 'undefined' && window.VtcPilotNative?.startFloatingBubble) {
+      setScanError(null);
+      try {
+        const started = await window.VtcPilotNative.startFloatingBubble();
+        if (started) {
+          setIsScreenScanning(true);
+          setScanStatusText(
+            'Bulle flottante active — basculez sur Uber, Bolt ou Heetch et touchez la bulle pour analyser une course.'
+          );
+        } else {
+          setScanError(
+            "Autorisez l’affichage par-dessus d’autres applications et la capture d’écran pour activer la bulle."
+          );
+        }
+      } catch {
+        setScanError('Impossible de démarrer la bulle flottante Android.');
+      }
+      return;
+    }
+
     if (!isScreenScanSupported) {
       setScanError(
         "La lecture automatique d'écran n'est pas prise en charge sur ce navigateur mobile. Partagez ou importez une capture pour déclencher la bulle."
@@ -837,6 +887,158 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const activeOffer = visiblePending[0] || null;
+
+  const formatOfferForNativeBubble = useCallback(
+    (offer: CourseAnalyse) => {
+      const prix = Number(offer.prix_annonce || 0);
+      const distTotal =
+        Number(offer.distance_totale_km || 0) ||
+        Number(offer.distance_approche_km || 0) + Number(offer.distance_course_km || 0);
+      const tempsTotal =
+        Number(offer.temps_total_min || 0) ||
+        Number(offer.temps_approche_min || 0) + Number(offer.temps_course_min || 0);
+
+      const euroKm =
+        offer.euro_km_previsionnel != null && Number(offer.euro_km_previsionnel) > 0
+          ? Number(offer.euro_km_previsionnel)
+          : distTotal > 0
+            ? prix / distTotal
+            : 0;
+
+      const euroHeure =
+        offer.euro_heure_previsionnel != null && Number(offer.euro_heure_previsionnel) > 0
+          ? Number(offer.euro_heure_previsionnel)
+          : tempsTotal > 0
+            ? prix / (tempsTotal / 60)
+            : 0;
+
+      const approachPct =
+        offer.score_approche_pct_calc != null
+          ? Number(offer.score_approche_pct_calc)
+          : offer.score_approche_pct != null
+            ? Number(offer.score_approche_pct)
+            : distTotal > 0 && offer.distance_approche_km != null
+              ? (Number(offer.distance_approche_km) / distTotal) * 100
+              : 0;
+
+      const kmTier = getKmTier(euroKm, settings);
+      const hourlyTier = getHourlyTier(euroHeure, settings);
+      const noteInfo = computeRideAverageNote({
+        approachPct,
+        hourlyRate: euroHeure,
+        kmRate: euroKm,
+        settings,
+      });
+      const traffic = evaluateTrafficRisk({
+        platformMin: tempsTotal,
+        realMin: offer.google_temps_min,
+        prix,
+        settings,
+      });
+
+      const globalTier =
+        noteInfo.note !== null
+          ? noteInfo.tier
+          : kmTier === 'rouge' || hourlyTier === 'rouge'
+            ? 'rouge'
+            : kmTier === 'vert' && hourlyTier === 'vert'
+              ? 'vert'
+              : 'jaune';
+
+      return {
+        id: offer.id,
+        platform: offer.plateforme || 'VTC',
+        price: Math.round(prix * 100) / 100,
+        distKm: Math.round(distTotal * 10) / 10,
+        timeMin: Math.round(tempsTotal),
+        euroKm: Math.round(euroKm * 100) / 100,
+        euroHour: Math.round(euroHeure),
+        approachPct: Math.round(approachPct),
+        note: noteInfo.note,
+        tier: globalTier,
+        trafficLabel:
+          traffic.level === 'bouchons_forts'
+            ? 'Bouchons forts'
+            : traffic.level === 'bouchons_moderes'
+              ? 'Risque bouchons'
+              : traffic.hasComparison
+                ? 'Trafic fluide'
+                : '',
+        destination: offer.adresse_arrivee || '',
+      };
+    },
+    [settings]
+  );
+
+  // Sync active offer to Android Floating Bubble overlay
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (activeOffer && window.VtcPilotNative?.updateFloatingBubbleOffer) {
+      try {
+        window.VtcPilotNative.updateFloatingBubbleOffer(
+          JSON.stringify(formatOfferForNativeBubble(activeOffer))
+        );
+      } catch {
+        // Ignore bridge serialization errors
+      }
+    } else if (!activeOffer && window.VtcPilotNative?.clearFloatingBubbleOffer) {
+      try {
+        window.VtcPilotNative.clearFloatingBubbleOffer();
+      } catch {
+        // Ignore bridge cleanup errors
+      }
+    }
+  }, [activeOffer, formatOfferForNativeBubble]);
+
+  // Receive Android screen capture or ACTION_SEND shared screenshot
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const w = window as unknown as {
+      __vtcReceiveAndroidCapture?: (base64Data: string, mimeType?: string) => Promise<void>;
+      __vtcBubbleDecision?: (offerId: string, decision: string) => Promise<void>;
+    };
+
+    w.__vtcReceiveAndroidCapture = async (base64Data: string, mimeType = 'image/jpeg') => {
+      if (!user || !base64Data) return;
+      try {
+        const clean = base64Data.replace(/^data:[^;]+;base64,/, '');
+        const binaryStr = atob(clean);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i += 1) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mimeType || 'image/jpeg' });
+        const file = new File([blob], `android_capture_${Date.now()}.jpg`, {
+          type: mimeType || 'image/jpeg',
+        });
+        const analyzed = await scanFile(file, { autoBackground: false });
+        if (analyzed && window.VtcPilotNative?.updateFloatingBubbleOffer) {
+          window.VtcPilotNative.updateFloatingBubbleOffer(
+            JSON.stringify(formatOfferForNativeBubble(analyzed))
+          );
+        }
+      } catch {
+        // Ignore malformed capture payload
+      }
+    };
+
+    w.__vtcBubbleDecision = async (offerId: string, decision: string) => {
+      if (!user || !offerId) return;
+      const found = pendingOffers.find((o) => o.id === offerId) || activeOffer;
+      if (!found) return;
+      if (decision === 'ACCEPTEE') {
+        await acceptOffer(found);
+      } else {
+        await refuseOffer(found);
+      }
+      window.VtcPilotNative?.clearFloatingBubbleOffer?.();
+    };
+
+    return () => {
+      delete w.__vtcReceiveAndroidCapture;
+      delete w.__vtcBubbleDecision;
+    };
+  }, [user, scanFile, pendingOffers, activeOffer, acceptOffer, refuseOffer, formatOfferForNativeBubble]);
 
   return (
     <AutoOcrBubbleContext.Provider
