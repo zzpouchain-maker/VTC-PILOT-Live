@@ -272,12 +272,14 @@ declare global {
       stopFloatingBubble?: () => Promise<boolean> | boolean;
       updateFloatingBubbleOffer?: (payloadJson: string) => void;
       clearFloatingBubbleOffer?: () => void;
+      showFloatingBubbleMessage?: (message: string) => void;
     };
     AndroidBridge?: {
       startFloatingBubble?: (callbackId: string) => void;
       stopFloatingBubble?: () => void;
       updateFloatingBubbleOffer?: (payloadJson: string) => void;
       clearFloatingBubbleOffer?: () => void;
+      showFloatingBubbleMessage?: (message: string) => void;
       showRewardedAd?: (callbackId: string, feature: string) => void;
       purchaseProSubscription?: (callbackId: string, tier: string) => void;
       restorePurchases?: (callbackId: string) => void;
@@ -392,6 +394,12 @@ export function ensureNativeBridgePolyfill(): boolean {
       : {}),
     ...(bridge.clearFloatingBubbleOffer
       ? { clearFloatingBubbleOffer: () => bridge.clearFloatingBubbleOffer!() }
+      : {}),
+    ...(bridge.showFloatingBubbleMessage
+      ? {
+          showFloatingBubbleMessage: (message: string) =>
+            bridge.showFloatingBubbleMessage!(String(message || '')),
+        }
       : {}),
   };
 

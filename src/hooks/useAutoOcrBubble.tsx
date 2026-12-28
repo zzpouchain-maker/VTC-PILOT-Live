@@ -1013,7 +1013,20 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     w.__vtcReceiveAndroidCapture = async (base64Data: string, mimeType = 'image/jpeg') => {
-      if (!user || !base64Data) return;
+      ensureNativeBridgePolyfill();
+      if (!base64Data) {
+        window.VtcPilotNative?.showFloatingBubbleMessage?.('Capture vide');
+        return;
+      }
+      if (!user) {
+        window.VtcPilotNative?.showFloatingBubbleMessage?.('Connectez-vous');
+        return;
+      }
+      if (!isFeatureUnlocked('ocr_bulle')) {
+        window.VtcPilotNative?.showFloatingBubbleMessage?.('Débloquez OCR');
+        openPaywall('ocr_bulle');
+        return;
+      }
       try {
         const clean = base64Data.replace(/^data:[^;]+;base64,/, '');
         const binaryStr = atob(clean);
@@ -1026,13 +1039,15 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
           type: mimeType || 'image/jpeg',
         });
         const analyzed = await scanFile(file, { autoBackground: false });
-        if (analyzed && window.VtcPilotNative?.updateFloatingBubbleOffer) {
+        if (analyzed && isOcrFinishedWithOffer(analyzed) && window.VtcPilotNative?.updateFloatingBubbleOffer) {
           window.VtcPilotNative.updateFloatingBubbleOffer(
             JSON.stringify(formatOfferForNativeBubble(analyzed))
           );
+        } else {
+          window.VtcPilotNative?.showFloatingBubbleMessage?.('Aucune course lue');
         }
       } catch {
-        // Ignore malformed capture payload
+        window.VtcPilotNative?.showFloatingBubbleMessage?.('Erreur lecture OCR');
       }
     };
 
@@ -1052,7 +1067,17 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
       delete w.__vtcReceiveAndroidCapture;
       delete w.__vtcBubbleDecision;
     };
-  }, [user, scanFile, pendingOffers, activeOffer, acceptOffer, refuseOffer, formatOfferForNativeBubble]);
+  }, [
+    user,
+    scanFile,
+    pendingOffers,
+    activeOffer,
+    acceptOffer,
+    refuseOffer,
+    formatOfferForNativeBubble,
+    isFeatureUnlocked,
+    openPaywall,
+  ]);
 
   return (
     <AutoOcrBubbleContext.Provider
