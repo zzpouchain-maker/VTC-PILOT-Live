@@ -10,6 +10,7 @@ import {
   scanFuelReceiptWithGemini,
   verifySupabaseBearerToken,
 } from './server/fuelReceiptOcr.ts';
+import { scanRideOfferWithGemini } from './server/rideOfferOcr.ts';
 
 function fuelReceiptApiDevPlugin() {
   return {
@@ -78,6 +79,9 @@ function fuelReceiptApiDevPlugin() {
           });
         });
       };
+      mountJsonPost('/api/analyse-course', (body) =>
+        scanRideOfferWithGemini({imageBase64: body.imageBase64, mimeType: body.mimeType})
+      );
       mountJsonPost('/api/scan-fuel-receipt', (body) =>
         scanFuelReceiptWithGemini({imageBase64: body.imageBase64, mimeType: body.mimeType})
       );

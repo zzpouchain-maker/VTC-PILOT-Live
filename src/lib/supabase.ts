@@ -23,6 +23,90 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   },
 });
 
+export interface ServerRideOfferResult {
+  isRideOffer: boolean;
+  plateforme: string;
+  prixAnnonce: number | null;
+  distanceApprocheKm: number | null;
+  distanceCourseKm: number | null;
+  distanceTotaleKm: number | null;
+  tempsApprocheMin: number | null;
+  tempsCourseMin: number | null;
+  tempsTotalMin: number | null;
+  euroKmPrevisionnel: number | null;
+  euroHeurePrevisionnel: number | null;
+  scoreApprochePct: number | null;
+  adresseDepart: string | null;
+  adresseArrivee: string | null;
+  villeArrivee: string | null;
+  cpArrivee: string | null;
+}
+
+export interface ServerAnalyseCourseQuota {
+  allowed?: boolean;
+  unlimited?: boolean;
+  used?: number;
+  limit?: number;
+  remaining?: number;
+  date?: string;
+}
+
+export async function invokeServerAnalyseCourse(params: {
+  imageBase64: string;
+  mimeType: string;
+  accessToken?: string;
+}): Promise<{ offer: ServerRideOfferResult; quota?: ServerAnalyseCourseQuota }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (params.accessToken) {
+    headers.Authorization = `Bearer ${params.accessToken}`;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/analyse-course', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        imageBase64: params.imageBase64,
+        mimeType: params.mimeType,
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Délai d’analyse dépassé — vérifiez votre connexion.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+
+  const text = await response.text();
+  let parsed: { offer?: ServerRideOfferResult; quota?: ServerAnalyseCourseQuota; error?: string } = {};
+  try {
+    parsed = JSON.parse(text) as typeof parsed;
+  } catch {
+    throw new Error(`Réponse serveur OCR invalide (${response.status}).`);
+  }
+
+  if (!response.ok || !parsed.offer) {
+    const err = new Error(parsed.error || `Erreur analyse OCR (${response.status})`) as Error & {
+      status?: number;
+      quota?: ServerAnalyseCourseQuota;
+    };
+    err.status = response.status;
+    err.quota = parsed.quota;
+    throw err;
+  }
+
+  return { offer: parsed.offer, quota: parsed.quota };
+}
+
 export async function invokeAnalyseCourse(imageUrl: string, ocrJobId: string, accessToken?: string) {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -32,11 +116,25 @@ export async function invokeAnalyseCourse(imageUrl: string, ocrJobId: string, ac
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
-  const response = await fetch(`${SUPABASE_URL}/functions/v1/analyse-course`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ imageUrl, ocrJobId }),
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+
+  let response: Response;
+  try {
+    response = await fetch(`${SUPABASE_URL}/functions/v1/analyse-course`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ imageUrl, ocrJobId }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Délai d’analyse dépassé — vérifiez votre connexion.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 
   const text = await response.text();
   let parsed: unknown = null;

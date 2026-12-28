@@ -13,7 +13,7 @@ import {
   getHourlyTier,
   getKmTier,
 } from '../lib/thresholds';
-import { invokeAnalyseCourse, supabase } from '../lib/supabase';
+import { invokeServerAnalyseCourse, supabase } from '../lib/supabase';
 import { CourseAnalyse } from '../types/vtc';
 import { useAuth } from './useAuth';
 import { useDriverSettings } from './useDriverSettings';
@@ -73,7 +73,27 @@ interface AutoOcrBubbleContextValue {
 
 const AutoOcrBubbleContext = createContext<AutoOcrBubbleContextValue | null>(null);
 
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = res.indexOf(',');
+      if (commaIdx >= 0) {
+        resolve(res.slice(commaIdx + 1));
+      } else {
+        reject(new Error('Impossible de lire la capture.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Impossible de lire la capture.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 async function convertFileToJpegFile(file: File): Promise<File> {
+  if (file.type === 'image/jpeg' && file.size > 0 && file.size <= 3 * 1024 * 1024) {
+    return new File([file], `${Date.now()}.jpg`, { type: 'image/jpeg' });
+  }
   const loadImageViaTag = (srcFile: File): Promise<HTMLImageElement> =>
     new Promise((resolve, reject) => {
       const objectUrl = URL.createObjectURL(srcFile);
@@ -183,6 +203,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
   const prevHashRef = useRef<Uint8Array | null>(null);
   const lastCaptureMsRef = useRef<number>(0);
   const analyzingRef = useRef<boolean>(false);
+  const lastScanErrorRef = useRef<string | null>(null);
   const quickFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [nativeBubbleAvailable, setNativeBubbleAvailable] = useState<boolean>(() => {
@@ -327,6 +348,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       analyzingRef.current = true;
+      lastScanErrorRef.current = null;
       setIsAnalyzingFrame(true);
       if (!autoBackground) {
         setScanError(null);
@@ -335,179 +357,136 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
         autoBackground ? 'Analyse automatique de l’écran en cours...' : 'Analyse OCR en cours...'
       );
 
-      let uploadedPath: string | null = null;
-      let insertedRowId: string | null = null;
-      let activeUserIdForCleanup: string | null = null;
-      let shouldClearCaptureUrl = false;
-
       try {
         const { data: sessionData } = await supabase.auth.getSession();
         const activeUserId = sessionData.session?.user?.id || user.id;
-        activeUserIdForCleanup = activeUserId;
         if (!sessionData.session) {
           throw new Error('Session expirée — veuillez vous reconnecter.');
         }
 
-        // Server-side atomic quota check (gracefully skipped if SQL migration not yet run)
-        let consumedOnServer = false;
-        try {
-          const { data: quotaData, error: quotaErr } = await supabase.rpc(
-            'check_and_consume_ocr_quota',
-            { p_feature: 'ocr_bulle' }
-          );
-          if (!quotaErr && quotaData && typeof quotaData === 'object') {
-            const q = quotaData as {
-              allowed?: boolean;
-              unlimited?: boolean;
-              used?: number;
-              limit?: number;
-              date?: string;
-            };
-            if (!q.unlimited && typeof q.used === 'number') {
-              syncOcrQuotaFromServer('ocr_bulle', q.used, q.date);
-            }
-            if (q.allowed === false) {
-              const limitNum = Number(q.limit ?? 5);
-              const usedNum = Number(q.used ?? limitNum);
-              const msg = `Quota quotidien atteint (${usedNum}/${limitNum} scans OCR aujourd’hui). Revenez demain ou passez en PRO pour des scans illimités.`;
-              setScanError(msg);
-              setScanStatusText(null);
-              if (!autoBackground) {
-                openPaywall('ocr_bulle');
-              }
-              return null;
-            }
-            consumedOnServer = true;
-          }
-        } catch {
-          // RPC not deployed yet — fall back to client counter below
-        }
-
-        // Supabase Storage RLS requires folder 'captures/' and strictly '.jpg' extension
         const jpegFile = await convertFileToJpegFile(file);
+        const imageBase64 = await fileToBase64(jpegFile);
         const ocrJobId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
-        const uploadPath = `captures/${ocrJobId}.jpg`;
-
-        const { error: uploadError } = await supabase.storage
-          .from('ocr-captures')
-          .upload(uploadPath, jpegFile, {
-            upsert: false,
-            cacheControl: '3600',
-            contentType: 'image/jpeg',
-          });
-
-        if (uploadError) {
-          throw new Error(`Échec upload capture (${uploadError.message})`);
-        }
-        uploadedPath = uploadPath;
-
-        const { data: urlData } = supabase.storage.from('ocr-captures').getPublicUrl(uploadPath);
-        const captureUrl = urlData.publicUrl;
         const nowIso = new Date().toISOString();
 
-        const { data: insertedRow, error: insertError } = await supabase
-          .from('course_analyse')
-          .insert({
-            user_id: activeUserId,
-            capture_url: captureUrl,
-            date_capture: nowIso,
-            ocr_statut: 'EN ATTENTE',
-            decision_chauffeur: 'EN ATTENTE',
-            plateforme: '',
-            ocr_job_id: ocrJobId,
-          })
-          .select()
-          .single();
+        const { offer, quota } = await invokeServerAnalyseCourse({
+          imageBase64,
+          mimeType: jpegFile.type || 'image/jpeg',
+          accessToken: sessionData.session.access_token || session?.access_token,
+        });
 
-        if (insertError) {
-          throw new Error(`Échec enregistrement course_analyse (${insertError.message})`);
-        }
-        insertedRowId = insertedRow?.id ? String(insertedRow.id) : null;
-        shouldClearCaptureUrl = Boolean(insertedRowId);
-
-        await invokeAnalyseCourse(captureUrl, ocrJobId, session?.access_token);
-        if (!consumedOnServer) {
+        if (quota && !quota.unlimited && typeof quota.used === 'number') {
+          syncOcrQuotaFromServer('ocr_bulle', quota.used, quota.date);
+        } else {
           consumeOcrQuota('ocr_bulle');
         }
 
         setScansCount((c) => c + 1);
         setLastScanAt(nowIso);
 
-        // Poll until Edge Function completes OCR (complements Realtime)
-        for (let attempt = 0; attempt < 18; attempt += 1) {
-          await new Promise((res) => window.setTimeout(res, 1200));
-          const { data: updated } = await supabase
-            .from('course_analyse')
-            .select('*')
-            .eq('user_id', activeUserId)
-            .eq('ocr_job_id', ocrJobId)
-            .maybeSingle();
-
-          if (updated) {
-            const row = updated as CourseAnalyse;
-            const statut = (row.ocr_statut || '').trim().toLowerCase().replace(/_/g, ' ');
-            if (statut && statut !== 'en attente') {
-              if (isOcrFinishedWithOffer(row)) {
-                upsertPendingOffer(row, true);
-                setScanStatusText('Course détectée — en attente de validation.');
-                window.dispatchEvent(new CustomEvent(COURSE_VALIDATED_EVENT));
-                return { ...row, capture_url: null };
-              }
-
-              // Background screen frame did not contain a ride offer: clean up silently
-              if (autoBackground) {
-                shouldClearCaptureUrl = false;
-                await supabase
-                  .from('course_analyse')
-                  .delete()
-                  .eq('id', row.id)
-                  .eq('user_id', activeUserId);
-                setScanStatusText('Veille active — aucune nouvelle course détectée.');
-              } else {
-                setScanError("Aucune donnée de course détectée sur cette image.");
-              }
-              return { ...row, capture_url: null };
-            }
+        if (!offer.isRideOffer) {
+          if (autoBackground) {
+            setScanStatusText('Veille active — aucune nouvelle course détectée.');
+          } else {
+            const msg = 'Aucune donnée de course détectée sur cette image.';
+            lastScanErrorRef.current = msg;
+            setScanStatusText(null);
+            setScanError(msg);
           }
+          return null;
         }
 
-        if (!autoBackground) {
-          await refreshPendingOffers();
-        }
-        return insertedRow ? { ...(insertedRow as CourseAnalyse), capture_url: null } : null;
+        const insertPayload = {
+          user_id: activeUserId,
+          ocr_statut: 'TERMINEE',
+          decision_chauffeur: 'EN ATTENTE',
+          plateforme: offer.plateforme || 'Uber',
+          date_capture: nowIso,
+          ocr_job_id: ocrJobId,
+          prix_annonce: offer.prixAnnonce,
+          distance_approche_km: offer.distanceApprocheKm,
+          distance_course_km: offer.distanceCourseKm,
+          distance_totale_km: offer.distanceTotaleKm,
+          temps_approche_min: offer.tempsApprocheMin,
+          temps_course_min: offer.tempsCourseMin,
+          temps_total_min: offer.tempsTotalMin,
+          euro_km_previsionnel: offer.euroKmPrevisionnel,
+          euro_heure_previsionnel: offer.euroHeurePrevisionnel,
+          score_approche_pct: offer.scoreApprochePct,
+          adresse_depart: offer.adresseDepart,
+          adresse_arrivee: offer.adresseArrivee,
+          ville_arrivee: offer.villeArrivee,
+          cp_arrivee: offer.cpArrivee,
+        };
+
+        const { data: insertedRow } = await supabase
+          .from('course_analyse')
+          .insert(insertPayload)
+          .select()
+          .single();
+
+        const finalRow: CourseAnalyse = insertedRow
+          ? (insertedRow as CourseAnalyse)
+          : {
+              id: ocrJobId,
+              user_id: activeUserId,
+              ocr_statut: 'TERMINEE',
+              decision_chauffeur: 'EN ATTENTE',
+              plateforme: offer.plateforme || 'Uber',
+              date_capture: nowIso,
+              ocr_job_id: ocrJobId,
+              prix_annonce: offer.prixAnnonce,
+              distance_approche_km: offer.distanceApprocheKm,
+              distance_course_km: offer.distanceCourseKm,
+              distance_totale_km: offer.distanceTotaleKm,
+              temps_approche_min: offer.tempsApprocheMin,
+              temps_course_min: offer.tempsCourseMin,
+              temps_total_min: offer.tempsTotalMin,
+              euro_km_previsionnel: offer.euroKmPrevisionnel,
+              euro_heure_previsionnel: offer.euroHeurePrevisionnel,
+              score_approche_pct: offer.scoreApprochePct,
+              score_approche_pct_calc: offer.scoreApprochePct,
+              adresse_depart: offer.adresseDepart,
+              adresse_arrivee: offer.adresseArrivee,
+              ville_arrivee: offer.villeArrivee,
+              cp_arrivee: offer.cpArrivee,
+              created_at: nowIso,
+            };
+
+        upsertPendingOffer(finalRow, true);
+        setScanStatusText('Course détectée — en attente de validation.');
+        window.dispatchEvent(new CustomEvent(COURSE_VALIDATED_EVENT));
+        return finalRow;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "Erreur lors du scan OCR";
+        const typedErr = err as Error & { status?: number; quota?: { used?: number; date?: string; unlimited?: boolean } };
+        if (typedErr.quota && !typedErr.quota.unlimited && typeof typedErr.quota.used === 'number') {
+          syncOcrQuotaFromServer('ocr_bulle', typedErr.quota.used, typedErr.quota.date);
+        }
+        const message = typedErr instanceof Error ? typedErr.message : 'Erreur lors du scan OCR';
+        lastScanErrorRef.current = message;
         if (!autoBackground) {
           setScanError(message);
         }
         setScanStatusText(null);
+        if (typedErr.status === 429) {
+          openPaywall('ocr_bulle');
+        }
         return null;
       } finally {
-        if (uploadedPath) {
-          const pathToDelete = uploadedPath;
-          uploadedPath = null;
-          try {
-            await supabase.storage.from('ocr-captures').remove([pathToDelete]);
-          } catch {
-            // Non-blocking: requires DELETE policy on bucket 'ocr-captures'
-          }
-        }
-        if (shouldClearCaptureUrl && insertedRowId && activeUserIdForCleanup) {
-          try {
-            await supabase
-              .from('course_analyse')
-              .update({ capture_url: null })
-              .eq('id', insertedRowId)
-              .eq('user_id', activeUserIdForCleanup);
-          } catch {
-            // Ignore if the row was already removed
-          }
-        }
         analyzingRef.current = false;
         setIsAnalyzingFrame(false);
       }
     },
-    [user, session?.access_token, refreshPendingOffers, upsertPendingOffer, isFeatureUnlocked, openPaywall]
+    [
+      user,
+      session?.access_token,
+      upsertPendingOffer,
+      isFeatureUnlocked,
+      getOcrQuotaStatus,
+      consumeOcrQuota,
+      syncOcrQuotaFromServer,
+      openPaywall,
+    ]
   );
 
   const captureVideoFrameAsFile = useCallback(async (): Promise<{
@@ -1027,6 +1006,11 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
         openPaywall('ocr_bulle');
         return;
       }
+      if (getOcrQuotaStatus('ocr_bulle').exhausted) {
+        window.VtcPilotNative?.showFloatingBubbleMessage?.('Quota OCR atteint');
+        openPaywall('ocr_bulle');
+        return;
+      }
       try {
         const clean = base64Data.replace(/^data:[^;]+;base64,/, '');
         const binaryStr = atob(clean);
@@ -1044,7 +1028,13 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
             JSON.stringify(formatOfferForNativeBubble(analyzed))
           );
         } else {
-          window.VtcPilotNative?.showFloatingBubbleMessage?.('Aucune course lue');
+          const errMsg = lastScanErrorRef.current || '';
+          const shortMsg = errMsg.toLowerCase().includes('aucune donnée')
+            ? 'Aucune course lue'
+            : errMsg.toLowerCase().includes('quota')
+              ? 'Quota atteint'
+              : 'Erreur OCR / réseau';
+          window.VtcPilotNative?.showFloatingBubbleMessage?.(shortMsg);
         }
       } catch {
         window.VtcPilotNative?.showFloatingBubbleMessage?.('Erreur lecture OCR');
@@ -1076,6 +1066,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
     refuseOffer,
     formatOfferForNativeBubble,
     isFeatureUnlocked,
+    getOcrQuotaStatus,
     openPaywall,
   ]);
 

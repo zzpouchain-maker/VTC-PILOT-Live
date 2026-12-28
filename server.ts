@@ -11,6 +11,7 @@ import {
   scanFuelReceiptWithGemini,
   verifySupabaseBearerToken,
 } from './server/fuelReceiptOcr.ts';
+import { scanRideOfferWithGemini } from './server/rideOfferOcr.ts';
 import {
   MAJOR_AIRPORT_HUBS,
   MAJOR_TRAIN_HUBS,
@@ -30,6 +31,34 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+
+  app.post('/api/analyse-course', async (req: Request, res: Response) => {
+    const auth = await verifySupabaseBearerToken(req.headers.authorization);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+
+    const quotaCheck = await checkAndConsumeServerOcrQuota(
+      req.headers.authorization,
+      'ocr_bulle'
+    );
+    if (!quotaCheck.ok) {
+      res.status(quotaCheck.status).json({
+        error: quotaCheck.error,
+        quota: quotaCheck.quota,
+      });
+      return;
+    }
+
+    const result = await scanRideOfferWithGemini({
+      imageBase64: req.body?.imageBase64,
+      mimeType: req.body?.mimeType,
+    });
+    res.status(result.status).json(
+      quotaCheck.quota ? { ...result.body, quota: quotaCheck.quota } : result.body
+    );
+  });
 
   app.post('/api/scan-fuel-receipt', async (req: Request, res: Response) => {
     const auth = await verifySupabaseBearerToken(req.headers.authorization);
