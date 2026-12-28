@@ -217,6 +217,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const { settings, updateSettings, computeCourseEconomics } = useDriverSettings();
   const { isFeatureUnlocked, openPaywall } = useEntitlements();
   const {
+    isNativeBubbleSupported,
     isScreenScanning,
     isScreenScanSupported,
     startScreenScan,
@@ -811,9 +812,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               )}
               <span>
                 {isScreenScanning
-                  ? 'Veille écran active'
+                  ? isNativeBubbleSupported
+                    ? 'Bulle active'
+                    : 'Veille écran active'
                   : isScreenScanSupported
-                    ? 'Veille écran auto'
+                    ? isNativeBubbleSupported
+                      ? 'Bulle flottante'
+                      : 'Veille écran auto'
                     : 'Scanner une capture'}
               </span>
             </button>

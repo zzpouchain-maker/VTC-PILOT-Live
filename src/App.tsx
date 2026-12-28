@@ -55,6 +55,7 @@ const MOBILE_TABS: Array<{ id: AppTab; label: string; icon: React.ComponentType<
 const AppShell: React.FC = () => {
   const { user, loading, signOut } = useAuth();
   const {
+    isNativeBubbleSupported,
     isScreenScanning,
     isScreenScanSupported,
     startScreenScan,
@@ -235,9 +236,13 @@ const AppShell: React.FC = () => {
             )}
             <span>
               {isScreenScanning
-                ? 'Veille écran active'
+                ? isNativeBubbleSupported
+                  ? 'Bulle flottante active'
+                  : 'Veille écran active'
                 : isScreenScanSupported
-                  ? 'Activer veille OCR'
+                  ? isNativeBubbleSupported
+                    ? 'Activer la bulle'
+                    : 'Activer veille OCR'
                   : 'Scanner une capture'}
             </span>
           </button>

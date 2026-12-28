@@ -17,7 +17,7 @@ import { invokeAnalyseCourse, supabase } from '../lib/supabase';
 import { CourseAnalyse } from '../types/vtc';
 import { useAuth } from './useAuth';
 import { useDriverSettings } from './useDriverSettings';
-import { useEntitlements } from './useEntitlements';
+import { ensureNativeBridgePolyfill, useEntitlements } from './useEntitlements';
 
 export const COURSE_VALIDATED_EVENT = 'vtc-course-validated';
 
@@ -51,6 +51,7 @@ interface AutoOcrBubbleContextValue {
   setBubbleMinimized: (minimized: boolean) => void;
   showOfferInBubble: (offer: CourseAnalyse) => void;
   dismissActiveOffer: (offerId: string) => void;
+  isNativeBubbleSupported: boolean;
   isScreenScanSupported: boolean;
   isScreenScanning: boolean;
   isAnalyzingFrame: boolean;
@@ -184,19 +185,31 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
   const analyzingRef = useRef<boolean>(false);
   const quickFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [nativeBubbleAvailable, setNativeBubbleAvailable] = useState<boolean>(() =>
-    typeof window !== 'undefined' && Boolean(window.VtcPilotNative?.startFloatingBubble)
-  );
+  const [nativeBubbleAvailable, setNativeBubbleAvailable] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    ensureNativeBridgePolyfill();
+    return Boolean(
+      window.VtcPilotNative?.startFloatingBubble || window.AndroidBridge?.startFloatingBubble
+    );
+  });
 
   useEffect(() => {
     const syncNative = () => {
-      if (typeof window !== 'undefined' && window.VtcPilotNative?.startFloatingBubble) {
+      if (typeof window === 'undefined') return;
+      ensureNativeBridgePolyfill();
+      if (window.VtcPilotNative?.startFloatingBubble || window.AndroidBridge?.startFloatingBubble) {
         setNativeBubbleAvailable(true);
       }
     };
     syncNative();
+    const t1 = window.setTimeout(syncNative, 250);
+    const t2 = window.setTimeout(syncNative, 1000);
     window.addEventListener('vtc-native-bridge-ready', syncNative);
-    return () => window.removeEventListener('vtc-native-bridge-ready', syncNative);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('vtc-native-bridge-ready', syncNative);
+    };
   }, []);
 
   const isScreenScanSupported =
@@ -589,6 +602,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
+    ensureNativeBridgePolyfill();
     if (typeof window !== 'undefined' && window.VtcPilotNative?.startFloatingBubble) {
       setScanError(null);
       try {
@@ -1049,6 +1063,7 @@ export const AutoOcrBubbleProvider: React.FC<{ children: React.ReactNode }> = ({
         setBubbleMinimized,
         showOfferInBubble,
         dismissActiveOffer,
+        isNativeBubbleSupported: nativeBubbleAvailable,
         isScreenScanSupported,
         isScreenScanning,
         isAnalyzingFrame,

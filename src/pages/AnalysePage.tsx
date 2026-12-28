@@ -104,6 +104,7 @@ export const AnalysePage: React.FC = () => {
   const canScanOcrNow = ocrUnlocked && !ocrQuota.exhausted;
   const statsUnlocked = isFeatureUnlocked('stats_analyse');
   const {
+    isNativeBubbleSupported,
     isScreenScanSupported,
     isScreenScanning,
     isAnalyzingFrame,
@@ -1041,9 +1042,11 @@ export const AnalysePage: React.FC = () => {
                     <UnlockCountdownBadge feature="ocr_bulle" />
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-2xl">
-                    {isScreenScanSupported
-                      ? "Activez la lecture automatique d'écran : dès qu'une offre Uber, Bolt ou Heetch apparaît, la bulle radar VTC-Profit s'ouvre automatiquement."
-                      : "Sur téléphone, un navigateur web ne peut pas lire l'écran d'Uber ou Bolt en arrière-plan par sécurité Android. Testez en appuyant sur « Scanner une capture » ou en partageant votre copie d'écran vers VTC-Profit Live (app installée) : la bulle s'ouvre aussitôt."}
+                    {isNativeBubbleSupported
+                      ? "Activez la bulle flottante VTC-Profit Live : une pastille reste visible par-dessus Uber, Bolt et Heetch pour analyser chaque course en 1 toucher."
+                      : isScreenScanSupported
+                        ? "Activez la lecture automatique d'écran : dès qu'une offre Uber, Bolt ou Heetch apparaît, la bulle radar VTC-Profit s'ouvre automatiquement."
+                        : "Sur téléphone, un navigateur web ne peut pas lire l'écran d'Uber ou Bolt en arrière-plan par sécurité Android. Testez en appuyant sur « Scanner une capture » ou en partageant votre copie d'écran vers VTC-Profit Live (app installée) : la bulle s'ouvre aussitôt."}
                   </p>
                   {(scanStatusText || scanError) && (
                     <p
@@ -1061,22 +1064,24 @@ export const AnalysePage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   {isScreenScanning ? (
                     <>
-                      <button
-                        type="button"
-                        disabled={isAnalyzingFrame}
-                        onClick={() => triggerManualScreenCapture()}
-                        className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
-                      >
-                        <Scan className="h-4 w-4" />
-                        <span>{isAnalyzingFrame ? 'Lecture...' : 'Capturer maintenant'}</span>
-                      </button>
+                      {!isNativeBubbleSupported && (
+                        <button
+                          type="button"
+                          disabled={isAnalyzingFrame}
+                          onClick={() => triggerManualScreenCapture()}
+                          className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-xs font-semibold text-cyan-600 dark:text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
+                        >
+                          <Scan className="h-4 w-4" />
+                          <span>{isAnalyzingFrame ? 'Lecture...' : 'Capturer maintenant'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={stopScreenScan}
                         className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
                       >
                         <Square className="h-4 w-4" />
-                        <span>Arrêter veille</span>
+                        <span>{isNativeBubbleSupported ? 'Arrêter la bulle' : 'Arrêter veille'}</span>
                       </button>
                     </>
                   ) : isScreenScanSupported ? (
@@ -1086,7 +1091,11 @@ export const AnalysePage: React.FC = () => {
                       className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-cyan-500 transition-colors"
                     >
                       <Radar className="h-4 w-4" />
-                      <span>Activer la lecture écran auto</span>
+                      <span>
+                        {isNativeBubbleSupported
+                          ? 'Activer la bulle flottante'
+                          : 'Activer la lecture écran auto'}
+                      </span>
                     </button>
                   ) : (
                     <button

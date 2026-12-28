@@ -273,7 +273,129 @@ declare global {
       updateFloatingBubbleOffer?: (payloadJson: string) => void;
       clearFloatingBubbleOffer?: () => void;
     };
+    AndroidBridge?: {
+      startFloatingBubble?: (callbackId: string) => void;
+      stopFloatingBubble?: () => void;
+      updateFloatingBubbleOffer?: (payloadJson: string) => void;
+      clearFloatingBubbleOffer?: () => void;
+      showRewardedAd?: (callbackId: string, feature: string) => void;
+      purchaseProSubscription?: (callbackId: string, tier: string) => void;
+      restorePurchases?: (callbackId: string) => void;
+      openSubscriptionManagement?: () => void;
+      getPermissionStatusJson?: () => string;
+      requestPermission?: (callbackId: string, perm: string) => void;
+      openOverlayPermissionSettings?: () => void;
+      openAppSettings?: () => void;
+    };
+    __vtcNativeResolve?: (id: string, value: unknown) => void;
+    __vtcCallAsync?: (fn: (id: string) => void) => Promise<boolean>;
   }
+}
+
+export function ensureNativeBridgePolyfill(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.VtcPilotNative?.startFloatingBubble) return true;
+  const bridge = window.AndroidBridge;
+  if (!bridge) return false;
+
+  if (!window.__vtcNativeResolve) {
+    const pending: Record<string, (val: boolean) => void> = {};
+    let seq = 0;
+    window.__vtcNativeResolve = (id: string, value: unknown) => {
+      const fn = pending[id];
+      if (fn) {
+        fn(Boolean(value));
+        delete pending[id];
+      }
+    };
+    window.__vtcCallAsync = (fn: (id: string) => void) =>
+      new Promise<boolean>((resolve) => {
+        const id = `cb_${++seq}`;
+        pending[id] = resolve;
+        fn(id);
+      });
+  }
+
+  const callAsync = window.__vtcCallAsync!;
+  window.VtcPilotNative = {
+    ...(window.VtcPilotNative || {}),
+    ...(bridge.showRewardedAd
+      ? { showRewardedAd: (feature) => callAsync((id) => bridge.showRewardedAd!(id, String(feature || ''))) }
+      : {}),
+    ...(bridge.purchaseProSubscription
+      ? {
+          purchaseProSubscription: (tier) =>
+            callAsync((id) => bridge.purchaseProSubscription!(id, String(tier || 'pro'))),
+        }
+      : {}),
+    ...(bridge.restorePurchases
+      ? { restorePurchases: () => callAsync((id) => bridge.restorePurchases!(id)) }
+      : {}),
+    ...(bridge.openSubscriptionManagement
+      ? {
+          openSubscriptionManagement: () => {
+            bridge.openSubscriptionManagement!();
+            return true;
+          },
+        }
+      : {}),
+    ...(bridge.getPermissionStatusJson
+      ? {
+          getPermissionStatus: async () => {
+            try {
+              return JSON.parse(bridge.getPermissionStatusJson!()) as {
+                camera?: boolean;
+                location?: boolean;
+                overlay?: boolean;
+              };
+            } catch {
+              return {};
+            }
+          },
+        }
+      : {}),
+    ...(bridge.requestPermission
+      ? { requestPermission: (perm) => callAsync((id) => bridge.requestPermission!(id, String(perm || ''))) }
+      : {}),
+    ...(bridge.openOverlayPermissionSettings
+      ? {
+          openOverlayPermissionSettings: () => {
+            bridge.openOverlayPermissionSettings!();
+            return true;
+          },
+        }
+      : {}),
+    ...(bridge.openAppSettings
+      ? {
+          openAppSettings: () => {
+            bridge.openAppSettings!();
+            return true;
+          },
+        }
+      : {}),
+    ...(bridge.startFloatingBubble
+      ? { startFloatingBubble: () => callAsync((id) => bridge.startFloatingBubble!(id)) }
+      : {}),
+    ...(bridge.stopFloatingBubble
+      ? {
+          stopFloatingBubble: () => {
+            bridge.stopFloatingBubble!();
+            return true;
+          },
+        }
+      : {}),
+    ...(bridge.updateFloatingBubbleOffer
+      ? {
+          updateFloatingBubbleOffer: (payloadJson: string) =>
+            bridge.updateFloatingBubbleOffer!(String(payloadJson || '')),
+        }
+      : {}),
+    ...(bridge.clearFloatingBubbleOffer
+      ? { clearFloatingBubbleOffer: () => bridge.clearFloatingBubbleOffer!() }
+      : {}),
+  };
+
+  return Boolean(window.VtcPilotNative?.startFloatingBubble);
 }
 
 export function formatRemainingDuration(ms: number): string {
